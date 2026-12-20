@@ -380,6 +380,41 @@ final class KeyboardDismissalRuntimeTests: XCTestCase {
         }
     }
 
+    /// A device can say the keyboard is hidden as its own hide starts, from
+    /// where the keyboard rests. The dismissed keyboard stays below the
+    /// window until that hide has played, then is let go of.
+    func testAHideReportedAsItStartsKeepsTheKeyboardBelowTheWindow() async throws {
+        for mode in ScrollEngineMode.allCases {
+            let fixture = try await Fixture(mode: mode)
+            defer { fixture.close() }
+            let driver = fixture.driver, top = fixture.keyboardTop
+            XCTAssertTrue(driver.begin(y: top - fixture.accessory - 40, time: 0, touchedView: fixture.list))
+            driver.move(y: top + 65, time: 0.1)
+            fixture.window.layoutIfNeeded()
+            driver.end(y: top + 65, time: 0.11)
+            fixture.window.layoutIfNeeded()
+            CATransaction.flush()
+            for _ in 0..<150 where driver.ownership != .awaitingHide { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertEqual(driver.ownership, .awaitingHide)
+            let held = fixture.host.layer.bounds.origin.y
+            XCTAssertEqual(held, -fixture.host.bounds.height, accuracy: 0.5)
+            var hidden = fixture.host.convert(fixture.host.bounds, to: nil)
+            hidden.origin.y = fixture.window.bounds.maxY
+            XCTAssertTrue(driver.handle(Notification(name: UIResponder.keyboardWillChangeFrameNotification, userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: hidden,
+                UIResponder.keyboardAnimationDurationUserInfoKey: 0.4,
+            ])))
+            XCTAssertTrue(driver.handle(Notification(name: UIResponder.keyboardDidHideNotification)))
+            try await Task.sleep(for: .milliseconds(150))
+            XCTAssertTrue(driver.isDriving, "\(mode): let go of while the system's hide still plays")
+            XCTAssertEqual(fixture.host.layer.bounds.origin.y, held, accuracy: 0.5, "\(mode): the keyboard must stay below the window")
+            try await Task.sleep(for: .milliseconds(400))
+            XCTAssertFalse(driver.isDriving)
+            XCTAssertEqual(fixture.host.layer.bounds.origin.y, 0, accuracy: 0.5)
+            XCTAssertEqual(try XCTUnwrap(fixture.updates.values.last).height, 0, accuracy: 0.5)
+        }
+    }
+
     func testANativeKeyboardHeightChangeIsAppliedAfterOwnedMotion() async throws {
         for mode in ScrollEngineMode.allCases {
             for changesDuringReturn in [false, true] {

@@ -32,6 +32,9 @@ public final class KeyboardDismissalController: NSObject {
     private var touchHasClaimed = false
     /// The last `begin` found the keyboard still on its way into place.
     fileprivate private(set) var beginWaitsForHost = false
+    /// When the system's own hide, started under the held keyboard once
+    /// editing ended, has played.
+    private var systemHideEnd = 0.0
     private let hasInput: () -> Bool
     private let lookupHost: (UIWindowScene?) -> KeyboardHostLookup.Host?
     private let accessoryHeight: () -> Double
@@ -130,7 +133,17 @@ public final class KeyboardDismissalController: NSObject {
         if notification.name == UIResponder.keyboardDidHideNotification {
             guard isDriving else { refresh(); return hasInput() && isAvailable }
             if hasInput(), let window = attachedWindow, lookupHost(window.windowScene) != nil { return true }
-            finishHiddenKeyboard()
+            // A device can say the keyboard is hidden as its hide starts,
+            // from where the keyboard rests: let go of it now and the
+            // keyboard is drawn there, then slides away. Held below the
+            // window until that hide has played.
+            let remaining = systemHideEnd - CACurrentMediaTime()
+            guard ownership == .awaitingHide, remaining > 0 else { finishHiddenKeyboard(); return true }
+            let currentGeneration = generation
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining) { [weak self] in
+                guard let self, self.generation == currentGeneration else { return }
+                self.finishHiddenKeyboard()
+            }
             return true
         }
         guard notification.name == UIResponder.keyboardWillChangeFrameNotification else { return false }
@@ -144,7 +157,11 @@ public final class KeyboardDismissalController: NSObject {
         guard ownership == .awaitingHide, let window = attachedWindow,
               let screenFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return true }
         let target = keyboardFrameInWindow(screenFrame, window: window)
-        guard target.minY < window.bounds.maxY - 0.5 else { return true }
+        guard target.minY < window.bounds.maxY - 0.5 else {
+            let duration = notification.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
+            systemHideEnd = CACurrentMediaTime() + max(0, duration)
+            return true
+        }
         guard let currentHost = lookupHost(window.windowScene) else { invalidate(); return false }
         if let oldHost = host, oldHost.view !== currentHost.view {
             CATransaction.begin(); CATransaction.setDisableActions(true)
